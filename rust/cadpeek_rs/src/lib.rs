@@ -44,6 +44,8 @@ pub mod topology;
 pub use cad_kernel::transform;
 pub mod v7_bridge;
 
+pub use mcp_stdio::{call_tool, call_tool_with_config, tool_schemas, McpServerConfig};
+
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 
