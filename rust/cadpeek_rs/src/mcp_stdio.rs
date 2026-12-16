@@ -3039,10 +3039,91 @@ pub fn mcp_tool_definitions_for_profile(profile: &str) -> Value {
     ))
 }
 
+/// Return the JSON tool definitions (name, description, `inputSchema`) for the 7 orthogonal core
+/// tools (`cad_inspect`, `cad_query`, `cad_measure`, `cad_render`, `cad_audit`, `cad_diff`,
+/// `cad_annotate`) without starting the JSON-RPC stdio transport.
+pub fn tool_schemas() -> Value {
+    mcp_tool_definitions_for_profile("core")
+}
+
+/// Invoke a CAD tool directly in-process without the JSON-RPC stdio transport.
+///
+/// Accepts the same tool names and JSON argument objects as MCP `tools/call`. Output path
+/// sandboxing is left to the embedding host (`allow_external_output = true`); use
+/// [`call_tool_with_config`] to enforce an explicit [`McpServerConfig`] boundary.
+pub fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
+    let config = McpServerConfig {
+        allow_external_output: true,
+        ..McpServerConfig::default()
+    };
+    call_tool_with_config(name, args, &config)
+}
+
+/// Invoke a CAD tool directly in-process using an explicit [`McpServerConfig`] policy.
+pub fn call_tool_with_config(
+    name: &str,
+    args: &Value,
+    config: &McpServerConfig,
+) -> Result<Value, String> {
+    if !is_known_mcp_tool(name) {
+        return Err(format!("UnknownTool: '{name}'"));
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| dispatch_tool(name, args, config)));
+    match outcome {
+        Ok(Ok((val, _img_bytes))) => Ok(val),
+        Ok(Err(err)) => Err(err),
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "Unexpected internal panic during tool execution".to_string()
+            };
+            Err(format!("InternalPanic: {msg}"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn test_public_tool_schemas_returns_seven_core_tools() {
+        let schemas = tool_schemas();
+        let arr = schemas.as_array().expect("tool_schemas must return an array");
+        assert_eq!(arr.len(), 7);
+        let names: Vec<&str> = arr
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "cad_inspect",
+                "cad_query",
+                "cad_measure",
+                "cad_render",
+                "cad_audit",
+                "cad_diff",
+                "cad_annotate",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_public_call_tool_rejects_unknown_and_invalid_args() {
+        let err = call_tool("cad_nonexistent", &json!({})).unwrap_err();
+        assert!(err.starts_with("UnknownTool:"), "unexpected error: {err}");
+
+        let err = call_tool("cad_inspect", &json!("not-an-object")).unwrap_err();
+        assert!(err.starts_with("InvalidArgs:"), "unexpected error: {err}");
+
+        let err = call_tool("cad_inspect", &json!({})).unwrap_err();
+        assert!(err.starts_with("InvalidArgs:"), "unexpected error: {err}");
+    }
 
     #[test]
     fn test_base64_encode_rfc4648() {
